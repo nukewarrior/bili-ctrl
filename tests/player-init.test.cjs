@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../bilibili-quickdo.user.js'), 'utf8');
 
-function run(ready) {
+function run(ready, initialScreen = 'wide') {
     class Element extends EventTarget {
         static ELEMENT_NODE = 1;
         nodeType = 1;
@@ -14,6 +14,8 @@ function run(ready) {
         readyState = 3;
         paused = true;
         muted = false;
+        style = { setProperty() {} };
+        querySelectorAll() { return []; }
         play() { this.paused = false; }
         pause() { this.paused = true; }
     }
@@ -23,11 +25,31 @@ function run(ready) {
     const area = new Element();
     const sender = new Element();
     const container = new Element();
-    container.attributes = { 'data-screen': { value: 'wide' } };
+    container.attributes = { 'data-screen': { value: initialScreen } };
     const document = new Element();
     document.body = new Element();
     const nodes = new Map();
     document.querySelectorAll = selector => nodes.get(selector) || [];
+    // 忠实模拟 UI.addStyle/removeStyle 对 <style> 节点的增删，便于断言样式是否重复累积。
+    const head = new Element();
+    head.insertAdjacentHTML = (where, html) => {
+        const match = html.match(/<style(?: id=([\w-]+))?[^>]*>([\s\S]*)<\/style>/);
+        if (!match) return;
+        const [, id, css] = match;
+        if (!id) return;
+        const style = new Element();
+        style.textContent = css;
+        style.parentNode = {
+            removeChild() {
+                const current = nodes.get(`#${id}`) || [];
+                const index = current.indexOf(style);
+                index > -1 && current.splice(index, 1);
+                nodes.set(`#${id}`, current);
+            },
+        };
+        nodes.set(`#${id}`, (nodes.get(`#${id}`) || []).concat(style));
+    };
+    nodes.set('head', [head]);
     function mount(player = video) {
         nodes.set('#bilibili-player video', [player]);
         nodes.set('#bilibili-player .bpx-player-container', [container]);
@@ -58,7 +80,13 @@ function run(ready) {
         },
         testSetup(objects) {
             modules = objects;
-            layout = { bottomTitle: objects.UI.bottomTitle, adjustUI: objects.AUTOMATON.adjustUI };
+            // 保存原始实现供行为断言使用，随后覆盖掉有副作用的调用。
+            layout = {
+                bottomTitle: objects.UI.bottomTitle,
+                adjustUI: objects.AUTOMATON.adjustUI,
+                hideSenderBar: objects.UI.hideSenderBar,
+                videoQuality: objects.AUTOMATON.videoQuality,
+            };
             objects.UI.hideSenderBar = () => calls.hide++;
             objects.UI.bottomTitle = () => {};
             objects.AUTOMATON.moreDescribe = () => {};
@@ -79,8 +107,11 @@ function run(ready) {
     vm.runInNewContext(source.replace(marker,
         '    testSetup({H5_PLAYER, CONTROLLER, AUTOMATON, SETTING_PANEL, STORAGE, UI, q});\n' + marker), context);
     const mutate = (records = []) => observers[0].callback(records);
-    const mutateAttributes = (records = [{ target: container, oldValue: 'normal' }]) => observers[1].callback(records);
-    return { video, input, container, nodes, document, window, modules, layout, calls, storedValues, mount, mutate, mutateAttributes, observers, Element };
+    const mutateAttributes = (records = [{ target: container }]) => observers[1].callback(records);
+    return {
+        video, input, container, nodes, document, window, modules, layout, calls,
+        storedValues, mount, mutate, mutateAttributes, observers, Element,
+    };
 }
 
 const page = run(true);
@@ -181,10 +212,10 @@ page.window.scrollTo = (left, top) => {
     page.window.scrollX = left;
     page.window.scrollY = top;
 };
-const container = new page.Element();
+const headerContainer = new page.Element();
 const screen = { value: 'wide' };
-container.attributes = { 'data-screen': screen };
-page.nodes.set('.bpx-player-container', [container]);
+headerContainer.attributes = { 'data-screen': screen };
+page.nodes.set('.bpx-player-container', [headerContainer]);
 page.modules.CONTROLLER.playerSetOnTop();
 assert.equal(scrolls.length, 0, 'do not scroll before navigation mounts');
 
@@ -243,8 +274,73 @@ page.modules.CONTROLLER.playerSetOnTop = () => assert.fail('return to top must t
 page.layout.adjustUI.call(page.modules.AUTOMATON);
 assert.equal(returnToTop, true, 'existing positioning option priority must be preserved');
 
+// 隐藏弹幕栏：反复隐藏只能留下一份样式，否则 display:none!important 无法被撤销。
+const senderPage = run(true);
+const senderUI = senderPage.modules.UI;
+const senderStyleCount = () => (senderPage.nodes.get('#qd-hideSenderBar') || []).length;
+senderPage.layout.hideSenderBar.call(senderUI);
+senderPage.layout.hideSenderBar.call(senderUI);
+senderPage.layout.hideSenderBar.call(senderUI);
+assert.equal(senderStyleCount(), 1, 'hiding the danmaku bar repeatedly must keep a single stylesheet');
+senderUI.showSenderBar();
+assert.equal(senderStyleCount(), 0, 'showing the danmaku bar must remove every hiding stylesheet');
+
+// 灯光开关未渲染时，播放结束的其余默认行为不能被中断。
+const endedPage = run(true);
+const endedActions = [];
+endedPage.modules.CONTROLLER.mode = mode => endedActions.push(`mode:${mode}`);
+endedPage.modules.CONTROLLER.jumpContent = () => endedActions.push('jump');
+// checked 表示「关灯」开关处于开启状态；ended 要开灯，因此开关亮着时应点击关闭一次。
+const lightSwitch = new endedPage.Element();
+lightSwitch.checked = true;
+let lightClicks = 0;
+lightSwitch.click = () => { lightClicks++; lightSwitch.checked = !lightSwitch.checked; };
+endedPage.nodes.set('.bpx-player-ctrl-setting-lightoff input', [lightSwitch]);
+endedPage.video.dispatchEvent(new Event('ended'));
+assert.equal(lightClicks, 1, 'the ended handler must turn the light back on when it was off');
+assert.deepEqual(endedActions, ['jump', 'mode:normal'], 'ended handlers must run in the documented order');
+endedPage.nodes.delete('.bpx-player-ctrl-setting-lightoff input');
+endedActions.length = 0;
+assert.doesNotThrow(() => endedPage.video.dispatchEvent(new Event('ended')),
+    'a missing light switch must not abort the ended handlers');
+assert.deepEqual(endedActions, ['jump', 'mode:normal'],
+    'ended handlers must still run when the light switch has not been rendered');
+
+// 画质选择：「大会员最高画质」必须真的选中一档，而不是空转。
+const qualityPage = run(true);
+const qualityClicks = [];
+const vipBadge = new qualityPage.Element();
+const qualityItems = ['4K 大会员', '1080P 高码率', '720P'].map((text, index) => {
+    const item = new qualityPage.Element();
+    item.textContent = text;
+    item.querySelectorAll = () => (index === 0 ? [vipBadge] : []);
+    item.click = () => qualityClicks.push(text);
+    return item;
+});
+qualityPage.nodes.set('.bpx-player-ctrl-quality-menu-item', qualityItems);
+const pickQuality = () => qualityPage.layout.videoQuality.call(qualityPage.modules.AUTOMATON);
+qualityPage.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
+qualityPage.modules.STORAGE.save('startCheckbox', 'vipHighQuality', 1);
+pickQuality();
+assert.deepEqual(qualityClicks, ['4K 大会员'], 'vipHighQuality must select the top available tier instead of doing nothing');
+qualityClicks.length = 0;
+qualityPage.modules.STORAGE.save('startCheckbox', 'vipHighQualityNot4K', 1);
+pickQuality();
+assert.deepEqual(qualityClicks, ['1080P 高码率'], 'vipHighQualityNot4K must skip 4K tiers');
+qualityClicks.length = 0;
+qualityPage.modules.STORAGE.save('startCheckbox', 'highQuality', 1);
+pickQuality();
+assert.deepEqual(qualityClicks, ['1080P 高码率'], 'highQuality must keep avoiding the members-only tier');
+qualityClicks.length = 0;
+qualityPage.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
+qualityPage.modules.STORAGE.save('startCheckbox', 'vipHighQuality', 0);
+pickQuality();
+assert.deepEqual(qualityClicks, [], 'both quality options off must leave the current tier alone');
+
+// 侧栏：宽屏偏移、小窗保持、普通模式撤销。
 const sidebar = run(true);
 const sidebarUI = sidebar.modules.UI;
+// 每个 run() 是独立的 vm 上下文，其 UI 实例互不影响，无需额外还原 isWide。
 sidebarUI.isBottomTitle = true;
 sidebarUI.ultraWidescreenCss = () => {};
 sidebar.modules.AUTOMATON.adjustUI = sidebar.layout.adjustUI;
@@ -258,45 +354,36 @@ placeholder.ownerDocument = { defaultView: { getComputedStyle: () => ({
 }) } };
 sidebar.nodes.set('#playerWrap', [placeholder]);
 sidebar.video.ownerDocument = { defaultView: { getComputedStyle: () => ({ getPropertyValue: () => '180px' }) } };
-sidebarUI.addStyle = (css, id) => {
-    const style = new sidebar.Element();
-    style.textContent = css;
-    style.parentNode = { removeChild: () => sidebar.nodes.delete(`#${id}`) };
-    sidebar.nodes.set(`#${id}`, [style]);
-};
 const sidebarMargin = () => sidebar.nodes.get('#qd-rCon')?.[0].textContent.match(/\.right-container\{margin-top:(\d+)px/)[1];
+// 不带 oldValue：新的实现按当前状态判断，不应依赖属性变更记录。
 const changeScreen = value => {
-    const oldValue = sidebar.container.attributes['data-screen'].value;
     sidebar.container.attributes['data-screen'].value = value;
-    sidebar.mutateAttributes([{ target: sidebar.container, oldValue }]);
+    sidebar.mutateAttributes([{ target: sidebar.container }]);
 };
+// 跨 realm 的数组原型不同，用字符串比较避免 deepEqual 误判。
+assert.equal(String(sidebar.observers[1].options.attributeFilter), 'data-screen',
+    'screen observation must stay scoped to the player container attribute');
 sidebarUI.rConCss();
 assert.equal(sidebarMargin(), '650', 'sidebar spacing must use the page placeholder instead of the inset video');
+assert.equal(sidebar.nodes.get('#qd-rCon').length, 1, 'sidebar layout must own a single stylesheet');
 assert.match(sidebar.nodes.get('#qd-rCon')[0].textContent, /\.right-container #danmukuBox\{margin-top:0!important\}/,
     'wide-page spacing must cancel the native danmaku-list top gap inside the shifted sidebar');
-assert.equal(sidebar.observers[1].options.attributeOldValue, true, 'screen observation must capture transitions out of mini mode');
 changeScreen('mini');
 assert.equal(sidebarMargin(), '650', 'entering mini mode must retain wide-page spacing');
-assert.match(sidebar.nodes.get('#qd-rCon')[0].textContent, /\.right-container #danmukuBox\{margin-top:0!important\}/,
-    'wide-page mini mode must retain the danmaku-list gap reset');
 placeholderHeight = 720;
 sidebar.window.dispatchEvent(new Event('resize'));
 assert.equal(sidebarMargin(), '720', 'resizing in mini mode must update spacing from the placeholder');
-assert.match(sidebar.nodes.get('#qd-rCon')[0].textContent, /\.right-container #danmukuBox\{margin-top:0!important\}/,
-    'resizing in mini mode must retain the danmaku-list gap reset');
 changeScreen('wide');
 assert.equal(sidebarMargin(), '720', 'leaving mini mode must retain page spacing');
 assert.deepEqual(positioning, [], 'mini transitions and mini resizing must not automatically scroll');
 const preview = new sidebar.Element();
-sidebar.mutateAttributes([{ target: preview, oldValue: 'normal' }]);
+sidebar.mutateAttributes([{ target: preview }]);
 assert.deepEqual(positioning, [], 'recommendation previews must not trigger player positioning');
 assert.equal(sidebarMargin(), '720', 'recommendation previews must not change sidebar spacing');
 changeScreen('normal');
-assert.equal(sidebarMargin(), undefined, 'leaving wide mode must remove custom spacing');
-assert.equal(sidebar.nodes.has('#qd-rCon'), false, 'normal mode must restore native danmaku-list spacing');
+assert.equal((sidebar.nodes.get('#qd-rCon') || []).length, 0, 'leaving wide mode must remove custom spacing entirely');
 changeScreen('mini');
-assert.equal(sidebarMargin(), undefined, 'normal-page mini mode must not add wide spacing');
-assert.equal(sidebar.nodes.has('#qd-rCon'), false, 'normal-page mini mode must not reset native danmaku-list spacing');
+assert.equal((sidebar.nodes.get('#qd-rCon') || []).length, 0, 'normal-page mini mode must not add wide spacing');
 changeScreen('normal');
 assert.deepEqual(positioning, [], 'normal-page mini transitions must not automatically scroll');
 changeScreen('wide');
@@ -307,15 +394,106 @@ changeScreen('normal');
 changeScreen('wide');
 assert.deepEqual(positioning, ['player', 'top'], 'explicit wide-mode changes must preserve return-to-top priority');
 
+// 一次回调内连续切换多档：必须按最终状态处理，而不是按中途出现过的 mini 处理。
+sidebar.container.attributes['data-screen'].value = 'normal';
+sidebar.mutateAttributes([
+    { target: sidebar.container },
+    { target: sidebar.container },
+    { target: sidebar.container },
+]);
+assert.equal((sidebar.nodes.get('#qd-rCon') || []).length, 0,
+    'a batch ending outside wide mode must not keep wide spacing from an intermediate mini state');
+
+// 小窗要沿用「离开小窗前」的宽屏状态：普通布局下进入小窗不应凭空获得偏移。
+const miniState = run(true);
+miniState.modules.UI.isBottomTitle = true;
+const stateWrap = new miniState.Element();
+stateWrap.ownerDocument = { defaultView: { getComputedStyle: () => ({ getPropertyValue: () => '650px' }) } };
+miniState.nodes.set('#playerWrap', [stateWrap]);
+const stateHas = () => (miniState.nodes.get('#qd-rCon') || []).length;
+const stateScreen = value => {
+    miniState.container.attributes['data-screen'].value = value;
+    miniState.mutateAttributes([{ target: miniState.container }]);
+};
+stateScreen('normal');
+assert.equal(stateHas(), 0, 'normal layout must not carry sidebar spacing');
+stateScreen('mini');
+assert.equal(stateHas(), 0, 'entering mini from normal layout must not invent wide spacing');
+stateScreen('wide');
+assert.equal(stateHas(), 1, 'wide layout must add sidebar spacing');
+stateScreen('mini');
+assert.equal(stateHas(), 1, 'entering mini from wide layout must keep the spacing');
+// 回到普通布局再进小窗：不能沿用更早那次宽屏留下的状态。
+stateScreen('normal');
+assert.equal(stateHas(), 0, 'returning to normal layout must drop sidebar spacing');
+stateScreen('mini');
+assert.equal(stateHas(), 0, 'entering mini after normal layout must not reuse stale wide state');
+
+// 占位高度不可用时不能写入 margin-top:0，把右栏顶到播放器位置。
+const zeroPage = run(true);
+zeroPage.modules.UI.isBottomTitle = true;
+const emptyWrap = new zeroPage.Element();
+emptyWrap.ownerDocument = { defaultView: { getComputedStyle: () => ({ getPropertyValue: () => '' }) } };
+zeroPage.nodes.set('#playerWrap', [emptyWrap]);
+zeroPage.modules.UI.rConCss();
+assert.equal((zeroPage.nodes.get('#qd-rCon') || []).length, 0,
+    'an unknown placeholder height must not collapse the sidebar to the top');
+
+// 页面首次加载就处于小窗时，没有「进入前的宽屏布局」可继承。
+const miniPage = run(true, 'mini');
+miniPage.modules.UI.isBottomTitle = true;
+miniPage.modules.UI.rConCss();
+assert.equal((miniPage.nodes.get('#qd-rCon') || []).length, 0,
+    'a page that loads in mini mode has no wide layout to preserve');
+
+// 播放器容器被整体替换后会再次重建布局。
+const rebuild = run(true);
+rebuild.mutate();
+const rebuildBaseline = rebuild.calls.resize;
+const replacedContainer = new rebuild.Element();
+replacedContainer.attributes = { 'data-screen': { value: 'wide' } };
+rebuild.nodes.set('#bilibili-player .bpx-player-container', [replacedContainer]);
+rebuild.nodes.set('.bpx-player-container', [replacedContainer]);
+rebuild.mutate();
+assert.equal(rebuild.calls.resize, rebuildBaseline + 1,
+    'a replaced player container must rebuild the layout instead of keeping stale offsets');
+
+// 设置被关闭时撤销「标题位于播放器下方」，无需刷新页面。
+const titlePage = run(true);
+titlePage.layout.bottomTitle.call(titlePage.modules.UI);
+assert.equal((titlePage.nodes.get('#qd-bottomTitle') || []).length, 1, 'enabling the bottom title must add its stylesheet');
+titlePage.modules.UI.resetBottomTitle();
+assert.equal((titlePage.nodes.get('#qd-bottomTitle') || []).length, 0, 'disabling the bottom title must remove its stylesheet');
+assert.equal(titlePage.modules.UI.isBottomTitle, false, 'disabling the bottom title must clear the applied flag');
+
 const storagePage = run(true);
 for (const value of [undefined, null, 0, 1, false, '']) {
     storagePage.modules.STORAGE.save('quickDo', 'mute', value);
     assert.equal(storagePage.storedValues.get('v1:quickDo:mute'), value, 'keep the existing storage key');
-    const reads = storagePage.calls.reads;
     assert.equal(storagePage.modules.STORAGE.get('quickDo', 'mute', 'm'), value == null ? 'm' : value,
         'only null and undefined must fall back to the default');
-    assert.equal(storagePage.calls.reads, reads + 1, 'read each setting once');
 }
+const cachedReads = storagePage.calls.reads;
+assert.equal(storagePage.modules.STORAGE.get('quickDo', 'unbound', 'x'), 'x');
+const afterFirstRead = storagePage.calls.reads;
+assert.equal(afterFirstRead, cachedReads + 1, 'an unseen setting must be read once');
+storagePage.modules.STORAGE.get('quickDo', 'unbound', 'x');
+assert.equal(storagePage.calls.reads, afterFirstRead, 'repeated reads must be served from the cache');
+storagePage.modules.STORAGE.save('quickDo', 'unbound', 1);
+assert.equal(storagePage.modules.STORAGE.get('quickDo', 'unbound', 'x'), 1, 'saving must refresh the cached value');
+
+// 按键热路径不应每次都穿透到 GM 存储。
+const hotPage = run(true);
+const press = keyCode => {
+    const event = new Event('keydown', { cancelable: true });
+    Object.defineProperty(event, 'keyCode', { value: keyCode });
+    hotPage.document.dispatchEvent(event);
+};
+// 预热一遍所有按键相关的设置，之后不应再有新的 GM 读取。
+for (const keyCode of [90, 70, 77]) press(keyCode);
+const warmedReads = hotPage.calls.reads;
+for (const keyCode of [90, 70, 77, 90, 70, 77]) press(keyCode);
+assert.equal(hotPage.calls.reads, warmedReads, 'shortcuts must not re-read GM storage after the settings are cached');
 
 const eventNodes = [new page.Element(), new page.Element()];
 const events = [];

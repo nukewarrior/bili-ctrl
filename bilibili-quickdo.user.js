@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         bilibili H5播放器快捷操作
 // @namespace    https://github.com/jeayu/bilibili-quickdo
-// @version      1.0.4
+// @version      1.0.5
 // @description  快捷键设置,回车快速发弹幕,双击全屏,自动选择最高清画质、播放、全屏、关闭弹幕、自动转跳和自动关灯等
 // @author       jeayu (original), nukewarrior (maintainer)
 // @license      MIT
@@ -291,12 +291,16 @@
     };
     const UI = {
         addStyle(css, id) {
-            id = id ? `id=${id}` : '';
-            q('head').append(`<style ${id} type="text/css">${css}</style>`);
+            if (!id) {
+                q('head').append(`<style type="text/css">${css}</style>`);
+                return;
+            }
+            // 同一 id 只保留一份，避免重复调用叠加出多份 display:none!important。
+            this.removeStyle(`#${id}`);
+            q('head').append(`<style id=${id} type="text/css">${css}</style>`);
         },
         removeStyle(styleId) {
-            const styleNode = q(styleId)[0];
-            styleNode && styleNode.parentNode.removeChild(styleNode);
+            q(styleId).forEach(styleNode => styleNode.parentNode.removeChild(styleNode));
         },
         showHint(info, hideVolumeIcon=true) {
             clearTimeout(this.hintTimer);
@@ -382,13 +386,17 @@
         },
         rConCss() {
             const isMini = q('#bilibili-player .bpx-player-container').attr('data-screen') == MINI;
-            // 小窗沿用进入前的页面布局，偏移取占位高度而非悬浮视频高度。
+            // 小窗沿用进入前的页面布局，保持右栏偏移；其它模式按当前真实布局判断。
             const isWide = isMini ? q('#qd-rCon').length > 0 : this.isWide();
             this.removeStyle('#qd-rCon');
             if (!this.isBottomTitle || !isWide) {
                 return;
             }
             const top = q('#playerWrap').parseFloat('height');
+            // 占位高度不可用时不写入 margin-top:0!important，避免把右栏顶到播放器位置。
+            if (!top) {
+                return;
+            }
             const css = `
             .r-con{margin-top:${top}px!important}
             .right-container{margin-top:${top}px!important}
@@ -410,6 +418,15 @@
                 this.addStyle(css, 'qd-bottomTitle');
                 this.isBottomTitle = true;
             }
+        },
+        resetBottomTitle() {
+            // 设置被关闭时撤销布局，无需刷新页面。
+            if (!this.isBottomTitle) {
+                return;
+            }
+            this.removeStyle('#qd-bottomTitle');
+            this.removeStyle('#qd-rCon');
+            this.isBottomTitle = false;
         },
     };
     const REPEAT_CONTROLLER = {
@@ -631,15 +648,21 @@
             UI.h5PlayerRotate(-1);
         },
         isLightOff() {
-            return q(SELECTOR.lightOff)[0].checked;
+            // 设置菜单未渲染时取不到开关，返回 undefined 表示状态未知。
+            const node = q(SELECTOR.lightOff)[0];
+            return node ? node.checked : undefined;
         },
         lightOff() {
             q(SELECTOR.lightOff).click();
         },
         light(status) {
-            if (status == ON && this.isLightOff()) {
+            const isOff = this.isLightOff();
+            if (isOff === undefined) {
+                return;
+            }
+            if (status == ON && isOff) {
                 q(SELECTOR.lightOff).click();
-            } else if (status == OFF && !this.isLightOff()) {
+            } else if (status == OFF && !isOff) {
                 q(SELECTOR.lightOff).click();
             }
         },
@@ -763,7 +786,8 @@
             const loadedData = () => {
                 H5_PLAYER.played = false;
                 this.checkPlayerSetting('hideSenderBar') && UI.hideSenderBar();
-                this.checkPlayerSetting('bottomTitle') && UI.bottomTitle();
+                // 设置可能在页面运行期间被改动，这里按当前值应用或撤销。
+                this.checkPlayerSetting('bottomTitle') ? UI.bottomTitle() : UI.resetBottomTitle();
                 this.checkPlayingSetting('moreDescribe') && this.moreDescribe();
                 this.playStartMode();
                 this.videoQuality();
@@ -807,15 +831,23 @@
             }
         },
         videoQuality() {
-            if (!this.checkPlayingSetting('highQuality') && !this.checkPlayingSetting('vipHighQuality')) {
+            const highQuality = this.checkPlayingSetting('highQuality');
+            const vipHighQuality = this.checkPlayingSetting('vipHighQuality');
+            if (!highQuality && !vipHighQuality) {
                 return;
             }
             const btn = q(SELECTOR.videoQuality);
+            if (!btn.length) {
+                return;
+            }
             let index = -1;
-            if (this.checkPlayingSetting('highQuality')) {
+            if (highQuality) {
                 index = btn.findIndex(e => !q(e).find(SELECTOR.vipVideoQuality)[0]);
             } else if (this.checkPlayingSetting('vipHighQualityNot4K')) {
-                index = btn.findIndex(e => !e.textContent.includes('4K'))
+                index = btn.findIndex(e => !e.textContent.includes('4K'));
+            } else {
+                // 大会员模式：未要求排除 4K 时直接取列表最高档。
+                index = 0;
             }
             index > -1 && btn[index].click();
         },
@@ -846,11 +878,23 @@
         gmKey(configName, key) {
             return `${this.version}:${configName}:${key}`;
         },
+        // GM_getValue 是跨沙箱同步调用，按键热路径会反复读取同一批设置，
+        // 这里缓存首次读取结果，save 时同步更新，避免每次按键重复取值。
+        cache: new Map(),
         get(configName, key, defaultValue) {
-            return GM_getValue(this.gmKey(configName, key)) ?? defaultValue;
+            const gmKey = this.gmKey(configName, key);
+            if (this.cache.has(gmKey)) {
+                const cached = this.cache.get(gmKey);
+                return cached ?? defaultValue;
+            }
+            const stored = GM_getValue(gmKey);
+            this.cache.set(gmKey, stored);
+            return stored ?? defaultValue;
         },
         save(configName, key, value) {
-            GM_setValue(this.gmKey(configName, key), value);
+            const gmKey = this.gmKey(configName, key);
+            this.cache.set(gmKey, value);
+            GM_setValue(gmKey, value);
         },
     };
     const SETTING_PANEL = {
@@ -969,6 +1013,20 @@
         CONTROLLER.bindDanmuInputKeydown();
         return true;
     }
+    let lastScreen;
+    let screenContainer;
+    // 记录当前屏幕模式与容器身份，用于区分小窗与普通模式的布局处理。
+    // 首次记录返回 false（此时布局由初始化流程负责），仅容器被替换时返回 true。
+    function trackScreenContainer() {
+        const container = q('#bilibili-player .bpx-player-container')[0];
+        if (!container || container === screenContainer) {
+            return false;
+        }
+        const isReplacement = Boolean(screenContainer);
+        screenContainer = container;
+        lastScreen = q(container).attr('data-screen');
+        return isReplacement;
+    }
     new MutationObserver((mutations, observer) => {
         if (!initPlayer()) {
             return;
@@ -977,6 +1035,10 @@
             const target = q(mutation.target);
             AUTOMATON.trigger(mutation, target);
         });
+        // 播放器容器被整体替换时不会有 data-screen 属性变更记录，这里重新识别容器。
+        if (trackScreenContainer()) {
+            AUTOMATON.adjustUI();
+        }
         if (mutations.some(mutation => mutation.target.id == 'biliMainHeader')) {
             AUTOMATON.adjustUI();
         }
@@ -989,11 +1051,16 @@
             return;
         }
         const container = q('#bilibili-player .bpx-player-container');
-        const screenChanges = mutations.filter(mutation => mutation.target === container[0]);
-        if (!screenChanges.length) {
+        // 只响应播放器容器的属性变化，推荐区预览等其它节点仍被过滤。
+        if (!container.length || !mutations.some(mutation => mutation.target === container[0])) {
             return;
         }
-        if (container.attr('data-screen') == MINI || screenChanges.some(mutation => mutation.oldValue == MINI)) {
+        // 以当前真实状态和上一次已知状态判断，而不是逐条读 oldValue，
+        // 这样一次回调内连续切换多次时也不会按错误的分支处理。
+        const screen = container.attr('data-screen');
+        const wasMini = lastScreen == MINI;
+        lastScreen = screen;
+        if (screen == MINI || wasMini) {
             UI.rConCss();
         } else {
             AUTOMATON.adjustUI();
@@ -1002,7 +1069,6 @@
         attributes: true,
         subtree: true,
         attributeFilter: ['data-screen'],
-        attributeOldValue: true,
     });
     window.addEventListener('resize', () => {
         H5_PLAYER.h5Player && AUTOMATON.adjustUI();
