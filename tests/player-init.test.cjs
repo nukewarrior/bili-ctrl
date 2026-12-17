@@ -276,6 +276,9 @@ assert.equal(returnToTop, true, 'existing positioning option priority must be pr
 
 // 隐藏弹幕栏：反复隐藏只能留下一份样式，否则 display:none!important 无法被撤销。
 const senderPage = run(true);
+assert.equal(senderPage.modules.AUTOMATON.checkPlayerSetting('hideSenderBar'), false,
+    'hiding the danmaku bar must be disabled by default');
+assert.equal(senderPage.calls.hide, 0, 'the danmaku bar must remain visible on initial load by default');
 const senderUI = senderPage.modules.UI;
 const senderStyleCount = () => (senderPage.nodes.get('#qd-hideSenderBar') || []).length;
 senderPage.layout.hideSenderBar.call(senderUI);

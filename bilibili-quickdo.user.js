@@ -720,7 +720,7 @@
     const AUTOMATON = {
         playerCheckbox: {
             options: {
-                hideSenderBar: { text: '隐藏弹幕栏', status: ON },
+                hideSenderBar: { text: '隐藏弹幕栏', status: OFF },
                 widescreenScroll2Top: { text: '宽屏时回到顶部', status: OFF },
                 widescreenPlayerSetOnTop: { text: '宽屏时播放器置顶部', status: ON },
                 lightOffWhenPlaying: { text: '播放时自动关灯', status: OFF, },
