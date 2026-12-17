@@ -1,8 +1,10 @@
-# bilibili-quickdo
+# BiliCtrl
+
+让 B 站播放尽在掌控。
 
 Bilibili 桌面视频页用户脚本：用快捷键控制播放、切换屏幕模式、输入弹幕，并按偏好自动调整播放器。
 
-本仓库是 [jeayu/bilibili-quickdo](https://github.com/jeayu/bilibili-quickdo) 的 fork，由 [nukewarrior/bilibili-quickdo](https://github.com/nukewarrior/bilibili-quickdo) 继续维护，针对新版播放器进行适配和修复。
+[BiliCtrl](https://github.com/nukewarrior/bili-ctrl) 是 [jeayu/bilibili-quickdo](https://github.com/jeayu/bilibili-quickdo) 的 fork，由 nukewarrior 继续维护，针对新版播放器进行适配和修复。
 
 - **播放控制**：暂停、倍速、静音、分 P 切换、按比例跳转和区间循环。
 - **画面与弹幕**：全屏、网页全屏、宽屏、旋转、镜像、弹幕类型开关。
@@ -11,11 +13,11 @@ Bilibili 桌面视频页用户脚本：用快捷键控制播放、切换屏幕�
 ## 安装与快速开始
 
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 用户脚本管理器。
-2. 打开本 fork 的 [GreasyFork 发布页](https://greasyfork.org/zh-CN/scripts/598993-bilibili-h5%E6%92%AD%E6%94%BE%E5%99%A8%E5%BF%AB%E6%8D%B7%E6%93%8D%E4%BD%9C)，点击“安装此脚本”。
+2. 打开本 fork 的 [GreasyFork 发布页](https://greasyfork.org/zh-CN/scripts/598993)，点击“安装此脚本”。
 3. 在用户脚本管理器中完成安装，确认脚本已启用。
 4. 打开或刷新 `www.bilibili.com/video/BV…` 视频页，等待播放器加载，按 **反引号键** 打开设置面板。
 
-如需源码安装或本地调试，打开本仓库的 [bilibili-quickdo.user.js](bilibili-quickdo.user.js)，通过 **Raw** 复制完整源码（包括顶部元数据），在管理器中新建脚本并替换模板后保存。具体步骤见[官方安装说明](https://www.tampermonkey.net/faq.php?q=Q102)。
+如需源码安装或本地调试，打开本仓库的 [bili-ctrl.user.js](bili-ctrl.user.js)，通过 **Raw** 复制完整源码（包括顶部元数据），在管理器中新建脚本并替换模板后保存。具体步骤见[官方安装说明](https://www.tampermonkey.net/faq.php?q=Q102)。
 
 更新手动安装的本地副本时，用本仓库源码替换已安装脚本并保存，再刷新视频页。保持一个副本启用，避免重复响应快捷键。
 
@@ -51,7 +53,7 @@ Bilibili 桌面视频页用户脚本：用快捷键控制播放、切换屏幕�
 
 按反引号打开设置面板：勾选功能开关，或点击快捷键输入框后按下新按键。设置由用户脚本管理器持久保存；修改后刷新页面，可让启动和布局设置重新应用。
 
-![Bilibili 播放器快捷操作设置面板](images/settings-panel.png)
+![BiliCtrl 设置面板（旧版）](images/settings-panel.png)
 
 设置面板示例，截图为旧版，画质设置现已合并，配置可能与默认值不同。
 
@@ -108,10 +110,10 @@ Bilibili 桌面视频页用户脚本：用快捷键控制播放、切换屏幕�
 
 ## 开发与贡献
 
-运行代码、用户脚本元数据、注入的 HTML 和 CSS 均位于 `bilibili-quickdo.user.js`。项目没有依赖安装或构建步骤；检查需要 Node.js。
+运行代码、用户脚本元数据、注入的 HTML 和 CSS 均位于 `bili-ctrl.user.js`。项目没有依赖安装或构建步骤；检查需要 Node.js。
 
 ```sh
-node --check bilibili-quickdo.user.js
+node --check bili-ctrl.user.js
 node tests/player-init.test.cjs
 git diff --check
 ```
@@ -124,6 +126,7 @@ git diff --check
 
 fork 版从 1.0.0 起重新记录，更早的内容见[上游仓库](https://github.com/jeayu/bilibili-quickdo)。
 
+- 1.0.7 - 项目更名为 BiliCtrl，脚本文件更名为 `bili-ctrl.user.js`，同步更新设置面板标题和日志前缀
 - 1.0.6 - 精简播放器控制和快捷键逻辑，合并自动最高画质开关，按账号权限选择画质并迁移旧设置
 - 1.0.5 - 修复弹幕栏隐藏样式重复累积导致回车发弹幕失效、灯光开关未渲染时中断播放结束行为、大会员最高画质选项无效，以及容器重建后右栏偏移和超宽屏样式残留
 - 1.0.4 - 取消右栏弹幕列表的重复顶部间距

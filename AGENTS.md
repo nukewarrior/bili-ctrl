@@ -2,7 +2,7 @@
 
 ## 项目结构与模块组织
 
-本仓库是独立的 Bilibili 播放器用户脚本。`bilibili-quickdo.user.js` 包含运行代码、脚本元数据及注入的 HTML 和 CSS，没有独立的源码或资源目录。`tests/` 存放回归检查脚本。`README.md` 记录功能、安装方式和版本历史；`LICENSE` 为 MIT 许可证。
+BiliCtrl 是独立的 Bilibili 播放器用户脚本。`bili-ctrl.user.js` 包含运行代码、脚本元数据及注入的 HTML 和 CSS，没有独立的源码或资源目录。`tests/` 存放回归检查脚本。`README.md` 记录功能、安装方式和版本历史；`LICENSE` 为 MIT 许可证。
 
 在现有模块内修改：`SELECTOR` 管理播放器 DOM 选择器，`KEY_BOARD` 和 `CONTROLLER` 处理快捷键，`H5_PLAYER` 操作视频，`UI` 和 `SETTING_PANEL` 管理界面，`AUTOMATON` 处理自动行为，`STORAGE` 持久化设置。适合时复用已有的 `q()` DOM 辅助函数。
 
@@ -10,7 +10,7 @@
 
 项目没有包管理清单、依赖安装步骤、构建流程或开发服务器。
 
-- `node --check bilibili-quickdo.user.js`：检查 JavaScript 语法，不执行浏览器代码；需要 Node.js。
+- `node --check bili-ctrl.user.js`：检查 JavaScript 语法，不执行浏览器代码；需要 Node.js。
 - `node tests/player-init.test.cjs`：运行播放器初始化回归检查，无需安装依赖。
 - `git diff --check`：检查已跟踪文件改动中的空白错误。
 - 将脚本导入 Tampermonkey 等用户脚本管理器，保存修改后刷新匹配的 Bilibili 视频页面。启用本地副本，并禁用重复安装的脚本。

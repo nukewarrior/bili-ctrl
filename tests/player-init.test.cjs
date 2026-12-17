@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const source = fs.readFileSync(path.join(__dirname, '../bilibili-quickdo.user.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../bili-ctrl.user.js'), 'utf8');
 
 function run(ready, initialScreen = 'wide', initialValues = [], fetchAccount = async () => ({
     ok: true, json: async () => ({ code: 0, data: { isLogin: true, vipStatus: 0 } }),

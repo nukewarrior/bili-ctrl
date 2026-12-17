@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         bilibili H5播放器快捷操作
+// @name         BiliCtrl - B站播放器增强与快捷键
 // @namespace    https://github.com/jeayu/bilibili-quickdo
-// @version      1.0.6
-// @description  快捷键设置,回车快速发弹幕,双击全屏,自动选择最高清画质、播放、全屏、关闭弹幕、自动转跳和自动关灯等
+// @version      1.0.7
+// @description  自定义 B 站播放器快捷键，控制播放、倍速、画面和弹幕，自动应用宽屏、画质和灯光设置。
 // @author       jeayu (original), nukewarrior (maintainer)
 // @license      MIT
 // @match        *://www.bilibili.com/video/av*
@@ -414,7 +414,7 @@
                         return data.isLogin && data.vipStatus === 1;
                     })
                     .catch(() => {
-                        console.warn('bilibili-quickdo: 无法获取会员状态，保留当前画质，请刷新页面重试');
+                        console.warn('BiliCtrl: 无法获取会员状态，保留当前画质，请刷新页面重试');
                         return null;
                     });
                 isVip = await this.vipStatus;
@@ -451,7 +451,7 @@
         newSettingPanel() {
             append(SELECTOR.playerVideoArea, `<div id='qd-setting-panel' style="height: 500px;width: 800px;color: #fff;border-radius: 4px;position: absolute;text-align: center;z-index: 80;-webkit-font-smoothing: antialiased;background-color: rgba(33,33,33,.9);left: 50%;top: 50%;-webkit-transform: translate(-50%,-50%);transform: translate(-50%,-50%);">
                 <div style="font-size: 16px;text-align: center;line-height: 40px;border-bottom: 1px solid hsla(0,0%,100%,.1);">
-                    bilibili H5播放器快捷操作设置 <span id='qd-setting-panel-close' style="float: right;margin-right: 10px;"> X </span>
+                    BiliCtrl 设置 <span id='qd-setting-panel-close' style="float: right;margin-right: 10px;"> X </span>
                 </div>
                 <div id='qd-setting-panel-area' class="bpx-player-hotkey-panel-area" style="touch-action: pan-x; user-select: none; -webkit-user-drag: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0);min-height: 430px;padding-left: 35px;">
                     <div class="bpx-player-hotkey-panel-content" style="transition-timing-function: cubic-bezier(0.165, 0.84, 0.44, 1); transition-duration: 0ms; transform: translate(0px, 0px) scale(1) translateZ(0px);"></div>
