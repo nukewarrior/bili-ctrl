@@ -5,7 +5,9 @@ const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../bilibili-quickdo.user.js'), 'utf8');
 
-function run(ready, initialScreen = 'wide') {
+function run(ready, initialScreen = 'wide', initialValues = [], fetchAccount = async () => ({
+    ok: true, json: async () => ({ code: 0, data: { isLogin: true, vipStatus: 0 } }),
+})) {
     class Element extends EventTarget {
         static ELEMENT_NODE = 1;
         nodeType = 1;
@@ -62,7 +64,8 @@ function run(ready, initialScreen = 'wide') {
     if (ready) mount();
     const observers = [];
     const calls = { panel: 0, start: 0, hide: 0, resize: 0, input: 0, reads: 0 };
-    const storedValues = new Map();
+    const storedValues = new Map(initialValues);
+    const warnings = [];
     let modules;
     let layout;
     const window = new Element();
@@ -73,7 +76,12 @@ function run(ready, initialScreen = 'wide') {
             return storedValues.get(key);
         },
         GM_setValue: (key, value) => storedValues.set(key, value),
-        console: { log() {}, error(message, error) { throw error; } },
+        console: { log() {}, warn(message) { warnings.push(message); }, error(message, error) { throw error; } },
+        fetch(url, options) {
+            assert.equal(url, 'https://api.bilibili.com/x/web-interface/nav');
+            assert.equal(options.credentials, 'include');
+            return fetchAccount();
+        },
         MutationObserver: class {
             constructor(callback) { observers.push(this); this.callback = callback; }
             observe(target, options) { this.options = options; }
@@ -110,7 +118,7 @@ function run(ready, initialScreen = 'wide') {
     const mutateAttributes = (records = [{ target: container }]) => observers[1].callback(records);
     return {
         video, input, container, nodes, document, window, modules, layout, calls,
-        storedValues, mount, mutate, mutateAttributes, observers, Element,
+        storedValues, warnings, mount, mutate, mutateAttributes, observers, Element,
     };
 }
 
@@ -309,36 +317,112 @@ assert.doesNotThrow(() => endedPage.video.dispatchEvent(new Event('ended')),
 assert.deepEqual(endedActions, ['jump', 'mode:normal'],
     'ended handlers must still run when the light switch has not been rendered');
 
-// 画质选择：「大会员最高画质」必须真的选中一档，而不是空转。
-const qualityPage = run(true);
-const qualityClicks = [];
-const vipBadge = new qualityPage.Element();
-const qualityItems = ['4K 大会员', '1080P 高码率', '720P'].map((text, index) => {
-    const item = new qualityPage.Element();
-    item.textContent = text;
-    item.querySelectorAll = () => (index === 0 ? [vipBadge] : []);
-    item.click = () => qualityClicks.push(text);
-    return item;
-});
-qualityPage.nodes.set('.bpx-player-ctrl-quality-menu-item', qualityItems);
-const pickQuality = () => qualityPage.layout.videoQuality.call(qualityPage.modules.AUTOMATON);
-qualityPage.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
-qualityPage.modules.STORAGE.save('startCheckbox', 'vipHighQuality', 1);
-pickQuality();
-assert.deepEqual(qualityClicks, ['4K 大会员'], 'vipHighQuality must select the top available tier instead of doing nothing');
-qualityClicks.length = 0;
-qualityPage.modules.STORAGE.save('startCheckbox', 'vipHighQualityNot4K', 1);
-pickQuality();
-assert.deepEqual(qualityClicks, ['1080P 高码率'], 'vipHighQualityNot4K must skip 4K tiers');
-qualityClicks.length = 0;
-qualityPage.modules.STORAGE.save('startCheckbox', 'highQuality', 1);
-pickQuality();
-assert.deepEqual(qualityClicks, ['1080P 高码率'], 'highQuality must keep avoiding the members-only tier');
-qualityClicks.length = 0;
-qualityPage.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
-qualityPage.modules.STORAGE.save('startCheckbox', 'vipHighQuality', 0);
-pickQuality();
-assert.deepEqual(qualityClicks, [], 'both quality options off must leave the current tier alone');
+// 旧会员开关只迁移一次，关闭合并后的开关不能被旧值重新启用。
+const legacyQuality = run(true, 'wide', [
+    ['v1:startCheckbox:highQuality', 0], ['v1:startCheckbox:vipHighQuality', 1],
+    ['v1:startCheckbox:vipHighQualityNot4K', 1],
+]);
+assert.equal(legacyQuality.modules.AUTOMATON.checkPlayingSetting('highQuality'), true);
+assert.equal(legacyQuality.modules.AUTOMATON.startCheckbox.options.vipHighQuality, undefined);
+assert.equal(legacyQuality.modules.STORAGE.get('startCheckbox', 'vipHighQuality', 0), 0);
+assert.equal(legacyQuality.modules.AUTOMATON.checkPlayingSetting('vipHighQualityNot4K'), true);
+legacyQuality.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
+const reloadedQuality = run(true, 'wide', [...legacyQuality.storedValues]);
+assert.equal(reloadedQuality.modules.AUTOMATON.checkPlayingSetting('highQuality'), false);
+
+async function testVideoQuality() {
+    for (const [account, expected] of [
+        [{ code: 0, data: { isLogin: true, vipStatus: 1 } }, '4K'],
+        [{ code: 0, data: { isLogin: true, vipStatus: 0 } }, '1080P 高清'],
+        [{ code: -101, data: { isLogin: false } }, '720P'],
+    ]) {
+        let requests = 0;
+        const page = run(true, 'wide', [], async () => {
+            requests++;
+            return { ok: true, json: async () => account };
+        });
+        const clicks = [];
+        const items = ['4K', '1080P 高码率', '1080P 高清', '720P', '自动'].map((text, index) => {
+            const item = new page.Element();
+            item.textContent = text;
+            item.attributes = { 'data-value': { value: String([120, 112, 80, 64, 0][index]) } };
+            item.querySelectorAll = selector => {
+                const badge = selector.endsWith('bigvip') ? index < 2 :
+                    selector.endsWith('needlogin') && index === 2 && !account.data.isLogin;
+                return badge ? [new page.Element()] : [];
+            };
+            item.click = () => {
+                clicks.push(text);
+                items.forEach(e => { e.className = e === item ? 'bpx-state-active' : ''; });
+            };
+            return item;
+        });
+        page.nodes.set('.bpx-player-ctrl-quality-menu-item', items);
+        const pick = () => page.layout.videoQuality.call(page.modules.AUTOMATON);
+        await Promise.all([pick(), pick()]);
+        assert.deepEqual(clicks, [expected], 'select the highest permitted tier without duplicate clicks');
+        assert.equal(requests, 1, 'share the account request across concurrent selections');
+        await pick();
+        assert.deepEqual(clicks, [expected], 'do not reselect the active tier after loadeddata');
+        items.forEach(item => { item.disabled = true; });
+        items[4].disabled = false;
+        await pick();
+        assert.deepEqual(clicks, [expected], 'do not select automatic mode when no fixed tier is available');
+        items.forEach(item => { item.disabled = false; });
+
+        if (account.data.vipStatus === 1) {
+            page.modules.STORAGE.save('startCheckbox', 'vipHighQualityNot4K', 1);
+            await pick();
+            assert.equal(clicks.at(-1), '1080P 高码率', 'keep the existing 4K exclusion preference');
+            items[1].attributes['aria-disabled'] = { value: 'true' };
+            await pick();
+            assert.equal(clicks.at(-1), '1080P 高清', 'skip disabled tiers even for members');
+            delete items[1].attributes['aria-disabled'];
+        }
+        page.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
+        clicks.length = 0;
+        await pick();
+        assert.deepEqual(clicks, [], 'disabled automation must leave the current quality alone');
+        assert.equal(requests, 1);
+    }
+
+    for (const response of [
+        () => Promise.reject(new Error('network unavailable')),
+        async () => ({ ok: false, status: 503 }),
+        async () => ({ ok: true, json: async () => ({ code: 0, data: {} }) }),
+    ]) {
+        const page = run(true, 'wide', [], response);
+        const item = new page.Element();
+        item.querySelectorAll = () => [new page.Element()];
+        item.click = () => assert.fail('unknown account status must not change quality');
+        page.nodes.set('.bpx-player-ctrl-quality-menu-item', [item]);
+        await page.layout.videoQuality.call(page.modules.AUTOMATON);
+        assert.equal(page.warnings.length, 1, 'report account lookup failures without interrupting playback');
+    }
+
+    let resolveAccount;
+    const pending = run(true, 'wide', [], () => new Promise(resolve => { resolveAccount = resolve; }));
+    const oldItem = new pending.Element();
+    oldItem.querySelectorAll = () => [new pending.Element()];
+    oldItem.click = () => assert.fail('do not click a detached menu after account lookup');
+    pending.nodes.set('.bpx-player-ctrl-quality-menu-item', [oldItem]);
+    const picking = pending.layout.videoQuality.call(pending.modules.AUTOMATON);
+    pending.nodes.set('.bpx-player-ctrl-quality-menu-item', []);
+    resolveAccount({ ok: true, json: async () => ({ code: 0, data: { isLogin: true, vipStatus: 1 } }) });
+    await picking;
+    const refreshed = run(true, 'wide', [], () => new Promise(resolve => { resolveAccount = resolve; }));
+    const waitingItem = new refreshed.Element();
+    waitingItem.querySelectorAll = () => [new refreshed.Element()];
+    waitingItem.click = () => assert.fail('respect settings changed during account lookup');
+    refreshed.nodes.set('.bpx-player-ctrl-quality-menu-item', [waitingItem]);
+    const disabledWhileWaiting = refreshed.layout.videoQuality.call(refreshed.modules.AUTOMATON);
+    refreshed.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
+    resolveAccount({ ok: true, json: async () => ({ code: 0, data: { isLogin: true, vipStatus: 1 } }) });
+    await disabledWhileWaiting;
+    pending.modules.STORAGE.save('startCheckbox', 'highQuality', 0);
+    pending.nodes.set('.bpx-player-ctrl-quality-menu-item', [oldItem]);
+    await pending.layout.videoQuality.call(pending.modules.AUTOMATON);
+}
 
 // 侧栏：宽屏偏移、小窗保持、普通模式撤销。
 const sidebar = run(true);
@@ -498,6 +582,33 @@ const warmedReads = hotPage.calls.reads;
 for (const keyCode of [90, 70, 77, 90, 70, 77]) press(keyCode);
 assert.equal(hotPage.calls.reads, warmedReads, 'shortcuts must not re-read GM storage after the settings are cached');
 
+hotPage.modules.STORAGE.save('quickDo', 'mute', 'p');
+hotPage.video.muted = false;
+hotPage.nodes.set('input:focus, textarea:focus', [hotPage.input]);
+press(80);
+assert.equal(hotPage.video.paused, true, 'typing must not trigger playback');
+hotPage.nodes.delete('input:focus, textarea:focus');
+press(80);
+assert.equal(hotPage.video.paused, false);
+assert.equal(hotPage.video.muted, false, 'only the first matching shortcut should run');
+hotPage.modules.STORAGE.save('quickDo', 'playAndPause', '');
+press(80);
+assert.equal(hotPage.video.muted, true, 'clearing a binding must immediately expose the next match');
+
+hotPage.modules.UI.showHint = () => {};
+hotPage.video.duration = 100;
+press(50); // 2
+press(188); // ,
+press(53); // 5
+press(190); // .
+assert.equal(hotPage.video.currentTime, 50);
+hotPage.video.dispatchEvent(new Event('timeupdate'));
+assert.equal(hotPage.video.currentTime, 20, 'reaching the loop end must seek back to the start');
+press(191); // /
+press(57); // 9
+hotPage.video.dispatchEvent(new Event('timeupdate'));
+assert.equal(hotPage.video.currentTime, 90, 'clearing the loop must restore normal seeking');
+
 const eventNodes = [new page.Element(), new page.Element()];
 const events = [];
 for (const [index, node] of eventNodes.entries()) {
@@ -589,4 +700,9 @@ transformPage.modules.CONTROLLER.mirror();
 assert.deepEqual(transforms.at(-1), ['transform', '']);
 assert.equal(mirrorClicks, 1, 'mirror must clear rotation before toggling the native control');
 
-console.log('player initialization, layout, storage, event and transform checks passed');
+testVideoQuality().then(() => {
+    console.log('player initialization, layout, storage, event, quality and transform checks passed');
+}).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});
