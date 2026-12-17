@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - bili-ctrl.user.js
+      - CHANGELOG.md
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve script version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(sed -nE 's#^// @version[[:space:]]+([^[:space:]]+).*#\1#p' bili-ctrl.user.js | head -n 1)"
+          if [ -z "$version" ]; then
+            echo "::error::无法从 bili-ctrl.user.js 读取 @version。"
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::脚本版本号格式无效：$version"
+            exit 1
+          fi
+
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag 已存在，跳过发布。"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify script
+        if: steps.version.outputs.publish == 'true'
+        run: |
+          node --check bili-ctrl.user.js
+          node tests/player-init.test.cjs
+
+      - name: Build release notes
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          awk -v version="$VERSION" '
+              /^##[[:space:]]/ {
+                  heading = $0
+                  sub(/^##[[:space:]]+/, "", heading)
+                  sub(/[[:space:]]+$/, "", heading)
+                  if (heading == version || heading == "[" version "]") {
+                      in_section = 1
+                      next
+                  }
+                  if (in_section) exit
+              }
+              in_section {
+                  lines[++count] = $0
+              }
+              END {
+                  start = 1
+                  while (start <= count && lines[start] ~ /^[[:space:]]*$/) start++
+                  end = count
+                  while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+                  for (i = start; i <= end; i++) print lines[i]
+              }
+          ' CHANGELOG.md > release-section.md
+
+          if [ ! -s release-section.md ]; then
+            echo "::error::CHANGELOG.md 缺少 ${VERSION} 的更新内容，请添加 '## ${VERSION}' 章节后重试。"
+            exit 1
+          fi
+
+          {
+            echo "## 更新内容"
+            echo
+            cat release-section.md
+            echo
+            echo "## 安装与更新"
+            echo
+            echo '- 首次安装：通过 [GreasyFork](https://greasyfork.org/zh-CN/scripts/598993) 安装，或下载下方附件 `bili-ctrl.user.js` 后导入用户脚本管理器。'
+            echo '- 更新本地脚本：下载附件 `bili-ctrl.user.js`，替换已安装脚本并保存，然后刷新 B 站视频页。'
+            echo '- GreasyFork 副本：在用户脚本管理器中检查更新。'
+            echo "- 完整更新记录：[CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md)"
+          } > release-notes.md
+
+      - name: Publish release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          target_args=()
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            target_args=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$TAG" bili-ctrl.user.js \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "BiliCtrl $TAG" \
+            --notes-file release-notes.md \
+            "${target_args[@]}"

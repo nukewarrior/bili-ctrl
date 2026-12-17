@@ -182,6 +182,14 @@ git diff --check
 
 当前回归检查覆盖初始化和事件绑定，尚未完成真实安装下全部功能的完整验证；修改后仍需保存到用户脚本管理器，手动检查设置面板、播放／暂停、全屏、弹幕输入、设置持久化，以及分 P 和画质切换。提交规范见 [AGENTS.md](AGENTS.md)。
 
+**自动发布**
+
+1. 更新 `bili-ctrl.user.js` 顶部的 `@version`。
+2. 在 `CHANGELOG.md` 顶部添加相同版本号的 `## X.Y.Z` 章节，填写面向用户的更新内容。
+3. 推送到 `master`。
+
+`Release` 工作流会运行语法和回归检查，读取对应版本的更新记录，创建 `vX.Y.Z` 标签与 GitHub Release，并附带 `bili-ctrl.user.js`。同版本 Release 已存在时会跳过；`CHANGELOG.md` 缺少对应章节时发布会失败。需要手动补发当前版本时，可在 Actions 页面运行 `Release` 工作流。
+
 ## 版本历史
 
 当前版本为 `1.0.7`。完整更新记录见 [CHANGELOG.md](CHANGELOG.md)，更早的内容见[上游仓库](https://github.com/jeayu/bilibili-quickdo)。
